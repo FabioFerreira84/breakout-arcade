@@ -23,6 +23,9 @@ export class SoundEngine {
 
   public toggleMute(): boolean {
     this.muted = !this.muted;
+    if (!this.muted) {
+      this.unlock();
+    }
     return this.muted;
   }
 

@@ -4,6 +4,7 @@ import {
   BALL_INITIAL_SPEED,
   BALL_MAX_SPEED,
   HUD_HEIGHT,
+  INITIAL_LIVES,
   POWERUP_META,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -97,6 +98,7 @@ export class BreakoutScene extends Phaser.Scene {
   private keyP!: Phaser.Input.Keyboard.Key;
   private keyEsc!: Phaser.Input.Keyboard.Key;
   private onWindowBlur = (): void => {
+    this.launchQueued = false;
     if (this.state && this.state.phase === 'playing' && !this.state.paused) {
       setPaused(this.state, true);
     }
@@ -157,17 +159,17 @@ export class BreakoutScene extends Phaser.Scene {
       fontStyle: 'bold',
     };
 
-    this.hudScore = this.add.text(16, 14, 'SCORE 0', { ...baseStyle, color: '#f8fafc' });
-    this.hudBest = this.add.text(175, 14, `BEST ${this.state.bestScore}`, { ...baseStyle, color: '#94a3b8' });
+    this.hudScore = this.add.text(16, 14, 'PONTOS 0', { ...baseStyle, color: '#f8fafc' });
+    this.hudBest = this.add.text(155, 14, `RECORDE ${this.state.bestScore}`, { ...baseStyle, color: '#94a3b8' });
     this.hudStage = this.add
       .text(WORLD_WIDTH / 2, 14, '', { ...baseStyle, color: '#38bdf8' })
       .setOrigin(0.5, 0);
     this.hudCombo = this.add
-      .text(WORLD_WIDTH - 210, 14, '', { ...baseStyle, color: '#facc15' })
+      .text(WORLD_WIDTH - 220, 14, '', { ...baseStyle, color: '#facc15' })
       .setOrigin(0.5, 0);
 
     this.hudMute = this.add
-      .text(WORLD_WIDTH - 16, 14, 'SFX ON', { ...baseStyle, fontSize: '12px', color: '#64748b' })
+      .text(WORLD_WIDTH - 16, 14, 'SOM ON', { ...baseStyle, fontSize: '12px', color: '#64748b' })
       .setOrigin(1, 0)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
@@ -210,7 +212,7 @@ export class BreakoutScene extends Phaser.Scene {
       .setOrigin(0.5);
 
     this.storageNotice = this.add
-      .text(16, HUD_HEIGHT + 8, storageError ? `BEST SCORE STORAGE: ${storageError}` : '', {
+      .text(16, HUD_HEIGHT + 12, storageError ? `ARMAZENAMENTO DE RECORDE: ${storageError}` : '', {
         ...baseStyle,
         fontSize: '11px',
         color: '#f97316',
@@ -235,7 +237,8 @@ export class BreakoutScene extends Phaser.Scene {
       window.removeEventListener('blur', this.onWindowBlur);
     });
 
-    this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+    this.input.on('pointerdown', (pointer: Phaser.Input.Pointer, currentlyOver: Phaser.GameObjects.GameObject[]) => {
+      if (currentlyOver.length > 0) return;
       this.soundEngine.unlock();
       if (this.state.paused) {
         setPaused(this.state, false);
@@ -267,12 +270,15 @@ export class BreakoutScene extends Phaser.Scene {
 
   private toggleMute(): void {
     const muted = this.soundEngine.toggleMute();
-    this.hudMute.setText(muted ? 'SFX OFF' : 'SFX ON');
+    this.hudMute.setText(muted ? 'SOM OFF' : 'SOM ON');
     this.hudMute.setColor(muted ? '#ef4444' : '#64748b');
   }
 
   private handleRestart(): void {
     this.soundEngine.unlock();
+    this.pointerX = null;
+    this.lastRawPointerX = null;
+    this.launchQueued = false;
     this.state = restartGame(this.state);
     this.clearVisualTransientState();
     this.soundEngine.playLaunch();
@@ -413,7 +419,7 @@ export class BreakoutScene extends Phaser.Scene {
           break;
         case 'new_best':
           this.soundEngine.playNewBest();
-          this.spawnFloatingText(WORLD_WIDTH / 2, HUD_HEIGHT + 24, 'NEW BEST!', 0xfacc15);
+          this.spawnFloatingText(WORLD_WIDTH / 2, HUD_HEIGHT + 24, 'NOVO RECORDE!', 0xfacc15);
           this.persistBestScoreIfNeeded(true, ev.score);
           break;
         case 'powerup_collected':
@@ -422,7 +428,7 @@ export class BreakoutScene extends Phaser.Scene {
           this.spawnFloatingText(
             ev.x,
             ev.y - 14,
-            ev.powerUp === 'wide_paddle' ? 'WIDE!' : ev.powerUp === 'multiball' ? 'MULTI!' : 'HEAVY!',
+            ev.powerUp === 'wide_paddle' ? 'LARGA!' : ev.powerUp === 'multiball' ? 'MULTI!' : 'PESADA!',
             POWERUP_META[ev.powerUp].color,
           );
           break;
@@ -451,7 +457,7 @@ export class BreakoutScene extends Phaser.Scene {
     if (!newBest) return;
     const saved = saveBestScore(bestScore);
     if (!saved.ok && saved.error) {
-      this.storageNotice.setText(`SAVE ERROR: ${saved.error}`);
+      this.storageNotice.setText(`ERRO AO SALVAR: ${saved.error}`);
       this.storageNotice.setAlpha(0.95);
     }
   }
@@ -536,7 +542,7 @@ export class BreakoutScene extends Phaser.Scene {
 
     for (const t of this.trail) {
       t.alpha -= dt * 2.4;
-      t.radius *= 0.96;
+      t.radius *= Math.pow(0.96, dt * 60);
     }
     this.trail = this.trail.filter((t) => t.alpha > 0.02);
 
@@ -570,8 +576,9 @@ export class BreakoutScene extends Phaser.Scene {
     }
 
     // Lives pips in HUD
-    for (let i = 0; i < 3; i++) {
-      const lx = WORLD_WIDTH - 132 + i * 16;
+    const livesRight = WORLD_WIDTH - 88;
+    for (let i = 0; i < INITIAL_LIVES; i++) {
+      const lx = livesRight - (INITIAL_LIVES - 1 - i) * 16;
       const ly = 23;
       g.fillStyle(i < this.state.lives ? 0xf43f5e : 0x334155, 1);
       g.fillCircle(lx, ly, 5);
@@ -737,8 +744,8 @@ export class BreakoutScene extends Phaser.Scene {
     }
 
     // Update HUD text
-    this.hudScore.setText(`SCORE ${this.state.score}`);
-    this.hudBest.setText(`BEST ${this.state.bestScore}`);
+    this.hudScore.setText(`PONTOS ${this.state.score}`);
+    this.hudBest.setText(`RECORDE ${this.state.bestScore}`);
     this.hudStage.setText(`FASE ${this.state.levelIndex + 1} · ${this.state.levelName}`);
     this.hudCombo.setText(
       this.state.combo >= 2 ? `COMBO ${this.state.combo} (${this.state.multiplier}x)` : '',
@@ -746,10 +753,10 @@ export class BreakoutScene extends Phaser.Scene {
 
     const activeTimers: string[] = [];
     if (this.state.timers.widePaddleRemaining > 0) {
-      activeTimers.push(`WIDE ${this.state.timers.widePaddleRemaining.toFixed(1)}s`);
+      activeTimers.push(`LARGA ${this.state.timers.widePaddleRemaining.toFixed(1)}s`);
     }
     if (this.state.timers.heavyBallRemaining > 0) {
-      activeTimers.push(`HEAVY ${this.state.timers.heavyBallRemaining.toFixed(1)}s`);
+      activeTimers.push(`PESADA ${this.state.timers.heavyBallRemaining.toFixed(1)}s`);
     }
     this.hudTimers.setText(activeTimers.join('   ·   '));
 
@@ -767,8 +774,8 @@ export class BreakoutScene extends Phaser.Scene {
       this.overlaySub.setText('PREPARANDO PRÓXIMA FASE...');
       this.overlayHint.setText('');
     } else if (this.state.phase === 'game_over') {
-      this.overlayTitle.setText('GAME OVER');
-      this.overlaySub.setText(`SCORE ${this.state.score} · BEST ${this.state.bestScore}`);
+      this.overlayTitle.setText('FIM DE JOGO');
+      this.overlaySub.setText(`PONTOS ${this.state.score} · RECORDE ${this.state.bestScore}`);
       this.overlayHint.setText('PRESSIONE R OU TOQUE PARA REINICIAR');
     } else {
       this.overlayTitle.setText('');

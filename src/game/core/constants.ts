@@ -49,6 +49,8 @@ export const POWERUP_DROP_CHANCE = 0.22;
 export const WIDE_PADDLE_DURATION = 10;
 export const HEAVY_BALL_DURATION = 7;
 export const MULTIBALL_COUNT = 2; // spawns 2 extra balls
+export const MAX_ACTIVE_BALLS = 6;
+export const MULTIBALL_CAP_BONUS = 250;
 
 export const POWERUP_META: Record<PowerUpType, { label: string; color: number }> = {
   wide_paddle: { label: 'W', color: 0x38bdf8 },

@@ -4,6 +4,8 @@ import {
   BALL_MAX_SPEED,
   BALL_MIN_SPEED,
   HEAVY_BALL_DURATION,
+  MAX_ACTIVE_BALLS,
+  MULTIBALL_CAP_BONUS,
   PADDLE_BASE_WIDTH,
   PADDLE_WIDE_WIDTH,
   WIDE_PADDLE_DURATION,
@@ -174,6 +176,30 @@ describe('power-ups', () => {
     expect(state.balls.length).toBe(3);
   });
 
+  it('caps active balls at MAX_ACTIVE_BALLS and awards bonus score when at cap', () => {
+    const state = createInitialState(0, 0);
+    launchBalls(state);
+    while (state.balls.length < MAX_ACTIVE_BALLS) {
+      applyPowerUp(state, 'multiball');
+    }
+    expect(state.balls.length).toBe(MAX_ACTIVE_BALLS);
+
+    const scoreBefore = state.score;
+    const events: GameEvent[] = [];
+    applyPowerUp(state, 'multiball', events);
+    expect(state.balls.length).toBe(MAX_ACTIVE_BALLS);
+    expect(state.score).toBe(scoreBefore + MULTIBALL_CAP_BONUS);
+    expect(events.filter((e) => e.type === 'new_best').length).toBe(1);
+  });
+
+  it('emits ball_launched when multiball is applied during ready phase', () => {
+    const state = createInitialState(0, 0);
+    const events: GameEvent[] = [];
+    applyPowerUp(state, 'multiball', events);
+    expect(state.phase).toBe('playing');
+    expect(events.some((e) => e.type === 'ball_launched')).toBe(true);
+  });
+
   it('makes heavy_ball destroy armored brick in a single hit', () => {
     const state = createInitialState(0, 2);
     const armored = state.bricks.find((b) => b.maxHp === 3);
@@ -301,6 +327,20 @@ describe('level transitions, endless mode, and game over', () => {
     resolveBrickHit(state, state.bricks[2], ball, events, () => 0.99);
 
     expect(state.bestScore).toBeGreaterThan(100);
+    expect(events.filter((e) => e.type === 'new_best').length).toBe(1);
+  });
+
+  it('emits new_best once for first-time player when initialBestScore is 0', () => {
+    const state = createInitialState(0, 0);
+    const ball = state.balls[0];
+    ball.vx = 0;
+    ball.vy = -360;
+    const events: GameEvent[] = [];
+
+    resolveBrickHit(state, state.bricks[0], ball, events, () => 0.99);
+    resolveBrickHit(state, state.bricks[1], ball, events, () => 0.99);
+
+    expect(state.bestScore).toBeGreaterThan(0);
     expect(events.filter((e) => e.type === 'new_best').length).toBe(1);
   });
 

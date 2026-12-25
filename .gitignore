@@ -3,3 +3,5 @@ dist
 *.local
 *.zip
 .wrangler
+
+*.tsbuildinfo

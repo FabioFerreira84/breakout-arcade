@@ -18,7 +18,9 @@ import {
   INITIAL_LIVES,
   LEVEL_CLEAR_BONUS_BASE,
   LEVEL_CLEAR_DELAY_SECONDS,
+  MAX_ACTIVE_BALLS,
   MAX_MULTIPLIER,
+  MULTIBALL_CAP_BONUS,
   MULTIBALL_COUNT,
   PADDLE_BASE_WIDTH,
   PADDLE_HEIGHT,
@@ -225,7 +227,7 @@ export function launchBalls(state: GameState, events: GameEvent[] = []): void {
 function updateBestScore(state: GameState, events: GameEvent[]): boolean {
   if (state.score > state.bestScore) {
     state.bestScore = state.score;
-    if (!state.newBestAnnounced && state.initialBestScore > 0) {
+    if (!state.newBestAnnounced && state.score > 0) {
       state.newBestAnnounced = true;
       events.push({ type: 'new_best', score: state.bestScore });
     }
@@ -277,7 +279,7 @@ function choosePowerUpType(rng: () => number): PowerUpType {
   return 'heavy_ball';
 }
 
-export function applyPowerUp(state: GameState, type: PowerUpType): void {
+export function applyPowerUp(state: GameState, type: PowerUpType, events: GameEvent[] = []): void {
   if (type === 'wide_paddle') {
     state.timers.widePaddleRemaining = WIDE_PADDLE_DURATION;
     state.paddle.width = PADDLE_WIDE_WIDTH;
@@ -297,11 +299,19 @@ export function applyPowerUp(state: GameState, type: PowerUpType): void {
   const source = state.balls[0];
   if (!source) return;
 
+  const availableSlots = MAX_ACTIVE_BALLS - state.balls.length;
+  if (availableSlots <= 0) {
+    state.score += MULTIBALL_CAP_BONUS;
+    updateBestScore(state, events);
+    return;
+  }
+
+  const spawnCount = Math.min(MULTIBALL_COUNT, availableSlots);
   const baseSpeed = source.stuckToPaddle ? BALL_INITIAL_SPEED : getBallSpeed(source);
   const baseAngle = source.stuckToPaddle ? 0 : Math.atan2(source.vx, -source.vy);
   const offsets = [-0.42, 0.42];
 
-  for (let i = 0; i < MULTIBALL_COUNT; i++) {
+  for (let i = 0; i < spawnCount; i++) {
     const angle = baseAngle + offsets[i % offsets.length];
     state.balls.push({
       id: state.nextEntityId++,
@@ -319,7 +329,7 @@ export function applyPowerUp(state: GameState, type: PowerUpType): void {
   }
 
   if (state.phase === 'ready') {
-    launchBalls(state);
+    launchBalls(state, events);
   }
 }
 
@@ -442,6 +452,8 @@ export function resolveBrickHit(
 
   const damage = ball.heavy || brick.kind === 'bomb' ? brick.hp : 1;
   brick.hp -= damage;
+  ball.antiLoopTimerH = 0;
+  ball.antiLoopTimerV = 0;
 
   state.combo += 1;
   state.multiplier = computeMultiplier(state.combo);
@@ -512,19 +524,34 @@ function resolveBallBrickCollisions(state: GameState, ball: Ball, events: GameEv
     if (distSq > ball.radius * ball.radius) continue;
 
     if (!ball.heavy) {
-      const overlapLeft = ball.x + ball.radius - brick.x;
-      const overlapRight = brick.x + brick.width - (ball.x - ball.radius);
-      const overlapTop = ball.y + ball.radius - brick.y;
-      const overlapBottom = brick.y + brick.height - (ball.y - ball.radius);
-      const minOverlapX = Math.min(overlapLeft, overlapRight);
-      const minOverlapY = Math.min(overlapTop, overlapBottom);
+      if (distSq > 0.0001) {
+        const dist = Math.sqrt(distSq);
+        const nx = dx / dist;
+        const ny = dy / dist;
+        const overlap = ball.radius - dist;
+        ball.x += nx * overlap;
+        ball.y += ny * overlap;
 
-      if (minOverlapX < minOverlapY) {
-        ball.vx = -ball.vx;
-        ball.x += overlapLeft < overlapRight ? -overlapLeft : overlapRight;
+        const dot = ball.vx * nx + ball.vy * ny;
+        if (dot < 0) {
+          ball.vx -= 2 * dot * nx;
+          ball.vy -= 2 * dot * ny;
+        }
       } else {
-        ball.vy = -ball.vy;
-        ball.y += overlapTop < overlapBottom ? -overlapTop : overlapBottom;
+        const overlapLeft = ball.x + ball.radius - brick.x;
+        const overlapRight = brick.x + brick.width - (ball.x - ball.radius);
+        const overlapTop = ball.y + ball.radius - brick.y;
+        const overlapBottom = brick.y + brick.height - (ball.y - ball.radius);
+        const minOverlapX = Math.min(overlapLeft, overlapRight);
+        const minOverlapY = Math.min(overlapTop, overlapBottom);
+
+        if (minOverlapX < minOverlapY) {
+          ball.vx = -ball.vx;
+          ball.x += overlapLeft < overlapRight ? -overlapLeft : overlapRight;
+        } else {
+          ball.vy = -ball.vy;
+          ball.y += overlapTop < overlapBottom ? -overlapTop : overlapBottom;
+        }
       }
     }
 
@@ -630,7 +657,7 @@ export function stepGame(
 
     if (hitPaddleX && hitPaddleY) {
       drop.active = false;
-      applyPowerUp(state, drop.type);
+      applyPowerUp(state, drop.type, events);
       events.push({ type: 'powerup_collected', powerUp: drop.type, x: drop.x, y: drop.y });
       continue;
     }
