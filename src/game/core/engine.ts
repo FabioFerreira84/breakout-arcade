@@ -27,15 +27,17 @@ import {
   PADDLE_SPEED,
   PADDLE_WIDE_WIDTH,
   PADDLE_Y,
+  PERK_IDS,
   POWERUP_DROP_CHANCE,
   POWERUP_FALL_SPEED,
   POWERUP_RADIUS,
+  TIME_ATTACK_DURATION_SECONDS,
   WIDE_PADDLE_DURATION,
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from './constants';
 import { LEVELS, buildLevelBricks } from './levels';
-import type { Ball, Brick, GameEvent, GameState, InputState, PowerUpType } from './types';
+import type { Ball, Brick, GameEvent, GameMode, GameState, InputState, PerkId, PowerUpType } from './types';
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -136,7 +138,47 @@ function createStuckBall(id: number, paddleX: number, paddleY: number, heavy: bo
   };
 }
 
-export function createInitialState(bestScore = 0, levelIndex = 0, rng: () => number = Math.random): GameState {
+export function countPerk(state: Pick<GameState, 'activePerks'>, perkId: PerkId): number {
+  let count = 0;
+  for (const id of state.activePerks) {
+    if (id === perkId) count += 1;
+  }
+  return count;
+}
+
+export function computePaddleBaseWidth(activePerks: readonly PerkId[]): number {
+  let magneticCount = 0;
+  for (const id of activePerks) {
+    if (id === 'magnetic') magneticCount += 1;
+  }
+  return Math.round(PADDLE_BASE_WIDTH * Math.pow(1.18, magneticCount));
+}
+
+export function computeOverchargeScale(activePerks: readonly PerkId[]): number {
+  let overchargeCount = 0;
+  for (const id of activePerks) {
+    if (id === 'overcharge') overchargeCount += 1;
+  }
+  return 1 + 0.25 * overchargeCount;
+}
+
+export function rollPerkChoices(rng: () => number = Math.random): PerkId[] {
+  const pool = [...PERK_IDS];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+  return pool.slice(0, 3);
+}
+
+export function createInitialState(
+  bestScore = 0,
+  levelIndex = 0,
+  rng: () => number = Math.random,
+  mode: GameMode = 'classic',
+): GameState {
   const safeLevel = Math.max(0, levelIndex);
   const { bricks, nextId, name } = buildLevelBricks(safeLevel, 1, rng);
   const paddleX = WORLD_WIDTH / 2;
@@ -174,12 +216,20 @@ export function createInitialState(bestScore = 0, levelIndex = 0, rng: () => num
     },
     nextEntityId: nextId + 1,
     levelClearTimer: 0,
+    mode,
+    timeRemaining: mode === 'time_attack' ? TIME_ATTACK_DURATION_SECONDS : 0,
+    activePerks: [],
+    perkChoices: [],
   };
 }
 
-export function restartGame(state: GameState, rng: () => number = Math.random): GameState {
-  const bestScore = Math.max(state.bestScore, state.score);
-  return createInitialState(bestScore, 0, rng);
+export function restartGame(
+  state: GameState,
+  rng: () => number = Math.random,
+  mode: GameMode = state.mode,
+): GameState {
+  const bestScore = mode === state.mode ? Math.max(state.bestScore, state.score) : 0;
+  return createInitialState(bestScore, 0, rng, mode);
 }
 
 export function computeLaunchVelocity(paddleX: number, worldWidth: number): { vx: number; vy: number } {
@@ -343,7 +393,7 @@ function destroyBrickAndEmit(
 ): void {
   brick.alive = false;
   brick.hp = 0;
-  const points = brick.scoreValue * state.multiplier;
+  const points = Math.round(brick.scoreValue * state.multiplier * computeOverchargeScale(state.activePerks));
   state.score += points;
   updateBestScore(state, events);
 
@@ -441,6 +491,56 @@ function triggerBombExplosion(
   }
 }
 
+function triggerElectricZap(
+  state: GameState,
+  originBrick: Brick,
+  ballSpeed: number,
+  events: GameEvent[],
+  rng: () => number,
+  stacks: number,
+): void {
+  for (let i = 0; i < stacks; i++) {
+    const target = state.bricks.find(
+      (neighbor) =>
+        neighbor.alive &&
+        neighbor.id !== originBrick.id &&
+        Math.abs(neighbor.row - originBrick.row) <= 1 &&
+        Math.abs(neighbor.col - originBrick.col) <= 1,
+    );
+    if (!target) break;
+
+    target.hp -= 1;
+    events.push({
+      type: 'perk_zap',
+      fromX: originBrick.x + originBrick.width / 2,
+      fromY: originBrick.y + originBrick.height / 2,
+      toX: target.x + target.width / 2,
+      toY: target.y + target.height / 2,
+    });
+
+    if (target.hp <= 0) {
+      state.combo += 1;
+      state.multiplier = computeMultiplier(state.combo);
+      destroyBrickAndEmit(state, target, ballSpeed, events, rng, false);
+      if (target.kind === 'bomb') {
+        triggerBombExplosion(state, target, ballSpeed, events, rng);
+      }
+    } else {
+      events.push({
+        type: 'brick_damaged',
+        brickId: target.id,
+        x: target.x + target.width / 2,
+        y: target.y + target.height / 2,
+        color: target.color,
+        hpRemaining: target.hp,
+        maxHp: target.maxHp,
+        combo: state.combo,
+        speed: ballSpeed,
+      });
+    }
+  }
+}
+
 export function resolveBrickHit(
   state: GameState,
   brick: Brick,
@@ -450,7 +550,8 @@ export function resolveBrickHit(
 ): void {
   if (!brick.alive) return;
 
-  const damage = ball.heavy || brick.kind === 'bomb' ? brick.hp : 1;
+  const piercingBonus = countPerk(state, 'piercing');
+  const damage = ball.heavy || brick.kind === 'bomb' ? brick.hp : 1 + piercingBonus;
   brick.hp -= damage;
   ball.antiLoopTimerH = 0;
   ball.antiLoopTimerV = 0;
@@ -480,6 +581,11 @@ export function resolveBrickHit(
       speed: updatedSpeed,
     });
   }
+
+  const electricStacks = countPerk(state, 'electric');
+  if (electricStacks > 0) {
+    triggerElectricZap(state, brick, updatedSpeed, events, rng, electricStacks);
+  }
 }
 
 function advanceLevel(state: GameState, events: GameEvent[]): void {
@@ -493,6 +599,32 @@ function advanceLevel(state: GameState, events: GameEvent[]): void {
   events.push({ type: 'level_cleared', levelIndex: state.levelIndex, bonus });
 }
 
+export function selectPerk(
+  state: GameState,
+  perkId: PerkId,
+  rng: () => number = Math.random,
+  events: GameEvent[] = [],
+): boolean {
+  if (state.phase === 'perk_select' && !state.perkChoices.includes(perkId)) {
+    return false;
+  }
+
+  state.activePerks.push(perkId);
+  state.paddle.baseWidth = computePaddleBaseWidth(state.activePerks);
+  if (state.timers.widePaddleRemaining <= 0) {
+    state.paddle.width = state.paddle.baseWidth;
+    const half = state.paddle.width / 2;
+    state.paddle.x = clamp(state.paddle.x, half, state.width - half);
+  }
+  events.push({ type: 'perk_selected', perkId });
+
+  if (state.phase === 'perk_select') {
+    state.perkChoices = [];
+    loadNextLevel(state, rng);
+  }
+  return true;
+}
+
 export function loadNextLevel(state: GameState, rng: () => number = Math.random): void {
   const nextIndex = state.levelIndex + 1;
   const { bricks, nextId, name } = buildLevelBricks(nextIndex, state.nextEntityId, rng);
@@ -501,10 +633,12 @@ export function loadNextLevel(state: GameState, rng: () => number = Math.random)
   state.bricks = bricks;
   state.nextEntityId = nextId + 1;
   state.powerUps = [];
+  state.perkChoices = [];
   state.combo = 0;
   state.multiplier = 1;
   state.timers.widePaddleRemaining = 0;
   state.timers.heavyBallRemaining = 0;
+  state.paddle.baseWidth = computePaddleBaseWidth(state.activePerks);
   state.paddle.width = state.paddle.baseWidth;
   state.paddle.x = state.width / 2;
   state.balls = [createStuckBall(nextId, state.paddle.x, state.paddle.y, false)];
@@ -523,7 +657,8 @@ function resolveBallBrickCollisions(state: GameState, ball: Ball, events: GameEv
 
     if (distSq > ball.radius * ball.radius) continue;
 
-    if (!ball.heavy) {
+    const passesThrough = ball.heavy || (countPerk(state, 'piercing') > 0 && brick.hp <= 1);
+    if (!passesThrough) {
       if (distSq > 0.0001) {
         const dist = Math.sqrt(distSq);
         const nx = dx / dist;
@@ -557,7 +692,7 @@ function resolveBallBrickCollisions(state: GameState, ball: Ball, events: GameEv
 
     resolveBrickHit(state, brick, ball, events, rng);
 
-    if (!ball.heavy) {
+    if (!passesThrough) {
       break;
     }
   }
@@ -622,14 +757,16 @@ export function stepGame(
   const dt = Math.min(Math.max(dtRaw, 0), 0.05);
   const events: GameEvent[] = [];
 
-  if (state.paused || state.phase === 'game_over') {
+  if (state.paused || state.phase === 'game_over' || state.phase === 'perk_select') {
     return events;
   }
 
   if (state.phase === 'level_clear') {
     state.levelClearTimer -= dt;
     if (state.levelClearTimer <= 0) {
-      loadNextLevel(state, rng);
+      state.perkChoices = rollPerkChoices(rng);
+      state.phase = 'perk_select';
+      events.push({ type: 'perk_choices_ready', choices: [...state.perkChoices] });
     }
     return events;
   }
@@ -642,6 +779,16 @@ export function stepGame(
       launchBalls(state, events);
     }
     return events;
+  }
+
+  if (state.mode === 'time_attack') {
+    state.timeRemaining = Math.max(0, state.timeRemaining - dt);
+    if (state.timeRemaining <= 0) {
+      state.phase = 'game_over';
+      const newBest = state.score > state.initialBestScore;
+      events.push({ type: 'game_over', score: state.score, bestScore: state.bestScore, newBest });
+      return events;
+    }
   }
 
   // Update power-up drops

@@ -1,4 +1,8 @@
-export type GamePhase = 'ready' | 'playing' | 'level_clear' | 'game_over';
+export type GamePhase = 'ready' | 'playing' | 'level_clear' | 'perk_select' | 'game_over';
+
+export type GameMode = 'classic' | 'time_attack';
+
+export type PerkId = 'piercing' | 'electric' | 'magnetic' | 'overcharge';
 
 export type BrickKind = 'normal' | 'bomb';
 
@@ -80,6 +84,10 @@ export interface GameState {
   timers: ActiveTimers;
   nextEntityId: number;
   levelClearTimer: number;
+  mode: GameMode;
+  timeRemaining: number;
+  activePerks: PerkId[];
+  perkChoices: PerkId[];
 }
 
 export interface InputState {
@@ -125,7 +133,10 @@ export type GameEvent =
   | { type: 'level_cleared'; levelIndex: number; bonus: number }
   | { type: 'game_over'; score: number; bestScore: number; newBest: boolean }
   | { type: 'anti_loop_nudge'; axis: 'horizontal' | 'vertical'; ballId: number }
-  | { type: 'ball_launched'; ballId: number };
+  | { type: 'ball_launched'; ballId: number }
+  | { type: 'perk_choices_ready'; choices: PerkId[] }
+  | { type: 'perk_selected'; perkId: PerkId }
+  | { type: 'perk_zap'; fromX: number; fromY: number; toX: number; toY: number };
 
 export interface StorageLike {
   getItem(key: string): string | null;

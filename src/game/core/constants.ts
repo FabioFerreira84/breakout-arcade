@@ -1,4 +1,4 @@
-import type { PowerUpType } from './types';
+import type { PerkId, PowerUpType } from './types';
 
 export const WORLD_WIDTH = 800;
 export const WORLD_HEIGHT = 600;
@@ -65,4 +65,36 @@ export const BRICK_COLOR_HP3 = 0xe2e8f0;
 export const BRICK_COLOR_BOMB = 0xef4444;
 export const BRICK_SCORE_BOMB = 200;
 
+export const TIME_ATTACK_DURATION_SECONDS = 90;
+
+export const PERK_IDS: readonly PerkId[] = ['piercing', 'electric', 'magnetic', 'overcharge'];
+
+export const PERK_META: Record<PerkId, { label: string; shortLabel: string; desc: string; color: number }> = {
+  piercing: {
+    label: 'PERFURANTE',
+    shortLabel: 'PERF',
+    desc: '+1 dano · atravessa 1 HP',
+    color: 0xf97316,
+  },
+  electric: {
+    label: 'ELÉTRICA',
+    shortLabel: 'ELETR',
+    desc: 'Raio atinge 1 vizinho',
+    color: 0x38bdf8,
+  },
+  magnetic: {
+    label: 'MAGNÉTICA',
+    shortLabel: 'MAG',
+    desc: 'Raquete +18% permanente',
+    color: 0x22c55e,
+  },
+  overcharge: {
+    label: 'SOBRECARGA',
+    shortLabel: 'PONT',
+    desc: 'Pontuação +25% na corrida',
+    color: 0xfacc15,
+  },
+};
+
 export const HIGH_SCORE_STORAGE_KEY = 'breakout_arcade_best_score_v1';
+export const HIGH_SCORE_TIME_ATTACK_STORAGE_KEY = 'breakout_arcade_best_score_time_attack_v1';

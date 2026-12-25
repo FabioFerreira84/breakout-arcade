@@ -5,6 +5,7 @@ import {
   BALL_MAX_SPEED,
   HUD_HEIGHT,
   INITIAL_LIVES,
+  PERK_META,
   POWERUP_META,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -14,12 +15,13 @@ import {
   createInitialState,
   getBallSpeed,
   restartGame,
+  selectPerk,
   setPaused,
   stepGame,
   togglePause,
 } from '../core/engine';
 import { loadBestScore, saveBestScore } from '../core/storage';
-import type { GameEvent, GameState, InputState } from '../core/types';
+import type { GameEvent, GameMode, GameState, InputState, PerkId } from '../core/types';
 
 interface Particle {
   x: number;
@@ -55,6 +57,23 @@ interface Shockwave {
   color: number;
 }
 
+interface ZapArc {
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  life: number;
+  maxLife: number;
+}
+
+interface PerkCardUI {
+  bg: Phaser.GameObjects.Rectangle;
+  keyText: Phaser.GameObjects.Text;
+  titleText: Phaser.GameObjects.Text;
+  descText: Phaser.GameObjects.Text;
+  perkId: PerkId | null;
+}
+
 export class BreakoutScene extends Phaser.Scene {
   private state!: GameState;
   private soundEngine = new SoundEngine();
@@ -69,16 +88,20 @@ export class BreakoutScene extends Phaser.Scene {
   private hudCombo!: Phaser.GameObjects.Text;
   private hudMute!: Phaser.GameObjects.Text;
   private hudTimers!: Phaser.GameObjects.Text;
+  private hudModeClock!: Phaser.GameObjects.Text;
+  private modeToggleBtn!: Phaser.GameObjects.Text;
   private overlayTitle!: Phaser.GameObjects.Text;
   private overlaySub!: Phaser.GameObjects.Text;
   private overlayHint!: Phaser.GameObjects.Text;
   private storageNotice!: Phaser.GameObjects.Text;
+  private perkCards: PerkCardUI[] = [];
 
   private powerUpLabels = new Map<number, Phaser.GameObjects.Text>();
   private brickFlashTimers = new Map<number, number>();
   private particles: Particle[] = [];
   private trail: TrailPoint[] = [];
   private shockwaves: Shockwave[] = [];
+  private zapArcs: ZapArc[] = [];
   private floatingTexts: FloatingText[] = [];
 
   private wallFlash = { left: 0, right: 0, top: 0 };
@@ -97,6 +120,10 @@ export class BreakoutScene extends Phaser.Scene {
   private keyM!: Phaser.Input.Keyboard.Key;
   private keyP!: Phaser.Input.Keyboard.Key;
   private keyEsc!: Phaser.Input.Keyboard.Key;
+  private keyT!: Phaser.Input.Keyboard.Key;
+  private keyOne!: Phaser.Input.Keyboard.Key;
+  private keyTwo!: Phaser.Input.Keyboard.Key;
+  private keyThree!: Phaser.Input.Keyboard.Key;
   private onWindowBlur = (): void => {
     this.launchQueued = false;
     if (this.state && this.state.phase === 'playing' && !this.state.paused) {
@@ -185,6 +212,33 @@ export class BreakoutScene extends Phaser.Scene {
       })
       .setOrigin(0.5, 0.5);
 
+    this.hudModeClock = this.add
+      .text(WORLD_WIDTH / 2, HUD_HEIGHT + 16, '', {
+        ...baseStyle,
+        fontSize: '16px',
+        color: '#facc15',
+        stroke: '#020617',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5, 0.5);
+
+    this.modeToggleBtn = this.add
+      .text(WORLD_WIDTH / 2, WORLD_HEIGHT * 0.77, '', {
+        ...baseStyle,
+        fontSize: '13px',
+        color: '#38bdf8',
+        backgroundColor: '#0f172a',
+        padding: { x: 12, y: 6 },
+      })
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        pointer.event.stopPropagation();
+        this.toggleGameMode();
+      });
+
+    this.createPerkCards(baseStyle);
+
     this.overlayTitle = this.add
       .text(WORLD_WIDTH / 2, WORLD_HEIGHT * 0.54, '', {
         ...baseStyle,
@@ -231,6 +285,10 @@ export class BreakoutScene extends Phaser.Scene {
     this.keyM = kb.addKey(Phaser.Input.Keyboard.KeyCodes.M);
     this.keyP = kb.addKey(Phaser.Input.Keyboard.KeyCodes.P);
     this.keyEsc = kb.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
+    this.keyT = kb.addKey(Phaser.Input.Keyboard.KeyCodes.T);
+    this.keyOne = kb.addKey(Phaser.Input.Keyboard.KeyCodes.ONE);
+    this.keyTwo = kb.addKey(Phaser.Input.Keyboard.KeyCodes.TWO);
+    this.keyThree = kb.addKey(Phaser.Input.Keyboard.KeyCodes.THREE);
 
     window.addEventListener('blur', this.onWindowBlur);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -246,6 +304,9 @@ export class BreakoutScene extends Phaser.Scene {
       }
       if (this.state.phase === 'game_over') {
         this.handleRestart();
+        return;
+      }
+      if (this.state.phase === 'perk_select') {
         return;
       }
       this.pointerX = pointer.x;
@@ -268,6 +329,112 @@ export class BreakoutScene extends Phaser.Scene {
     });
   }
 
+  private createPerkCards(baseStyle: Phaser.Types.GameObjects.Text.TextStyle): void {
+    const cardW = 200;
+    const cardH = 128;
+    const gap = 22;
+    const totalW = cardW * 3 + gap * 2;
+    const startX = (WORLD_WIDTH - totalW) / 2 + cardW / 2;
+    const centerY = WORLD_HEIGHT * 0.56;
+
+    for (let i = 0; i < 3; i++) {
+      const cx = startX + i * (cardW + gap);
+      const bg = this.add
+        .rectangle(cx, centerY, cardW, cardH, 0x0f172a, 0.96)
+        .setStrokeStyle(2, 0x38bdf8, 0.95)
+        .setInteractive({ useHandCursor: true })
+        .setVisible(false);
+
+      const keyText = this.add
+        .text(cx, centerY - 38, `[${i + 1}]`, { ...baseStyle, fontSize: '14px', color: '#94a3b8' })
+        .setOrigin(0.5)
+        .setVisible(false);
+
+      const titleText = this.add
+        .text(cx, centerY - 8, '', { ...baseStyle, fontSize: '18px', color: '#f8fafc' })
+        .setOrigin(0.5)
+        .setVisible(false);
+
+      const descText = this.add
+        .text(cx, centerY + 26, '', {
+          ...baseStyle,
+          fontSize: '12px',
+          fontStyle: 'normal',
+          color: '#cbd5e1',
+          wordWrap: { width: cardW - 24 },
+          align: 'center',
+        })
+        .setOrigin(0.5)
+        .setVisible(false);
+
+      const card: PerkCardUI = { bg, keyText, titleText, descText, perkId: null };
+      bg.on('pointerover', () => {
+        if (this.state.phase === 'perk_select') {
+          bg.setFillStyle(0x1e293b, 0.98);
+        }
+      });
+      bg.on('pointerout', () => {
+        bg.setFillStyle(0x0f172a, 0.96);
+      });
+      bg.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        pointer.event.stopPropagation();
+        if (card.perkId) {
+          this.handleSelectPerk(card.perkId);
+        }
+      });
+
+      this.perkCards.push(card);
+    }
+  }
+
+  private setPerkCardsVisible(visible: boolean): void {
+    for (let i = 0; i < this.perkCards.length; i++) {
+      const card = this.perkCards[i];
+      const choice = visible ? (this.state.perkChoices[i] ?? null) : null;
+      card.perkId = choice;
+      const show = visible && choice !== null;
+      card.bg.setVisible(show);
+      card.keyText.setVisible(show);
+      card.titleText.setVisible(show);
+      card.descText.setVisible(show);
+
+      if (show && choice) {
+        const meta = PERK_META[choice];
+        const hex = `#${meta.color.toString(16).padStart(6, '0')}`;
+        card.bg.setStrokeStyle(2.5, meta.color, 0.95);
+        card.titleText.setText(meta.label);
+        card.titleText.setColor(hex);
+        card.descText.setText(meta.desc);
+      }
+    }
+  }
+
+  private handleSelectPerk(perkId: PerkId): void {
+    if (this.state.phase !== 'perk_select') return;
+    this.soundEngine.unlock();
+    const events: GameEvent[] = [];
+    if (selectPerk(this.state, perkId, Math.random, events)) {
+      this.soundEngine.playPowerUpCollect();
+      this.setPerkCardsVisible(false);
+      this.pointerX = null;
+      this.launchQueued = false;
+      this.spawnFloatingText(WORLD_WIDTH / 2, WORLD_HEIGHT * 0.44, `${PERK_META[perkId].label}!`, PERK_META[perkId].color);
+    }
+  }
+
+  private toggleGameMode(): void {
+    if (this.state.phase !== 'ready' && this.state.phase !== 'game_over') return;
+    this.soundEngine.unlock();
+    const nextMode: GameMode = this.state.mode === 'classic' ? 'time_attack' : 'classic';
+    const readResult = loadBestScore(undefined, nextMode);
+    this.pointerX = null;
+    this.lastRawPointerX = null;
+    this.launchQueued = false;
+    this.state = createInitialState(readResult.value, 0, Math.random, nextMode);
+    this.clearVisualTransientState();
+    this.soundEngine.playPaddleHit(0);
+  }
+
   private toggleMute(): void {
     const muted = this.soundEngine.toggleMute();
     this.hudMute.setText(muted ? 'SOM OFF' : 'SOM ON');
@@ -288,6 +455,7 @@ export class BreakoutScene extends Phaser.Scene {
     this.particles = [];
     this.trail = [];
     this.shockwaves = [];
+    this.zapArcs = [];
     this.wallFlash = { left: 0, right: 0, top: 0 };
     this.brickFlashTimers.clear();
     for (const label of this.powerUpLabels.values()) {
@@ -314,6 +482,25 @@ export class BreakoutScene extends Phaser.Scene {
 
     if (Phaser.Input.Keyboard.JustDown(this.keyR) && this.state.phase === 'game_over') {
       this.handleRestart();
+    }
+
+    if (
+      Phaser.Input.Keyboard.JustDown(this.keyT) &&
+      (this.state.phase === 'ready' || this.state.phase === 'game_over')
+    ) {
+      this.toggleGameMode();
+    }
+
+    if (this.state.phase === 'perk_select' && !this.state.paused) {
+      if (Phaser.Input.Keyboard.JustDown(this.keyOne) && this.state.perkChoices[0]) {
+        this.handleSelectPerk(this.state.perkChoices[0]);
+      } else if (Phaser.Input.Keyboard.JustDown(this.keyTwo) && this.state.perkChoices[1]) {
+        this.handleSelectPerk(this.state.perkChoices[1]);
+      } else if (Phaser.Input.Keyboard.JustDown(this.keyThree) && this.state.perkChoices[2]) {
+        this.handleSelectPerk(this.state.perkChoices[2]);
+      }
+      this.renderFrame();
+      return;
     }
 
     if (Phaser.Input.Keyboard.JustDown(this.keySpace)) {
@@ -446,6 +633,21 @@ export class BreakoutScene extends Phaser.Scene {
           this.soundEngine.playGameOver();
           this.persistBestScoreIfNeeded(ev.newBest, ev.bestScore);
           break;
+        case 'perk_zap':
+          this.zapArcs.push({
+            fromX: ev.fromX,
+            fromY: ev.fromY,
+            toX: ev.toX,
+            toY: ev.toY,
+            life: 0.16,
+            maxLife: 0.16,
+          });
+          this.spawnParticles(ev.toX, ev.toY, 0x38bdf8, 5, 140);
+          break;
+        case 'perk_choices_ready':
+          this.soundEngine.playNewBest();
+          break;
+        case 'perk_selected':
         case 'powerup_spawned':
         case 'anti_loop_nudge':
           break;
@@ -455,7 +657,7 @@ export class BreakoutScene extends Phaser.Scene {
 
   private persistBestScoreIfNeeded(newBest: boolean, bestScore: number): void {
     if (!newBest) return;
-    const saved = saveBestScore(bestScore);
+    const saved = saveBestScore(bestScore, undefined, this.state.mode);
     if (!saved.ok && saved.error) {
       this.storageNotice.setText(`ERRO AO SALVAR: ${saved.error}`);
       this.storageNotice.setAlpha(0.95);
@@ -525,6 +727,11 @@ export class BreakoutScene extends Phaser.Scene {
       sw.alpha -= dt * 2.8;
     }
     this.shockwaves = this.shockwaves.filter((sw) => sw.alpha > 0.02);
+
+    for (const zap of this.zapArcs) {
+      zap.life -= dt;
+    }
+    this.zapArcs = this.zapArcs.filter((zap) => zap.life > 0);
 
     for (const [id, remaining] of this.brickFlashTimers.entries()) {
       const next = remaining - dt;
@@ -657,6 +864,15 @@ export class BreakoutScene extends Phaser.Scene {
       fx.strokeCircle(sw.x, sw.y, sw.radius);
     }
 
+    // Electric perk lightning arcs
+    for (const zap of this.zapArcs) {
+      const alpha = Math.max(0, zap.life / zap.maxLife);
+      fx.lineStyle(3, 0x38bdf8, alpha);
+      fx.lineBetween(zap.fromX, zap.fromY, zap.toX, zap.toY);
+      fx.lineStyle(1.5, 0xf8fafc, alpha * 0.9);
+      fx.lineBetween(zap.fromX, zap.fromY, zap.toX, zap.toY);
+    }
+
     // Ball trails
     for (const t of this.trail) {
       fx.fillStyle(t.color, t.alpha);
@@ -758,7 +974,36 @@ export class BreakoutScene extends Phaser.Scene {
     if (this.state.timers.heavyBallRemaining > 0) {
       activeTimers.push(`PESADA ${this.state.timers.heavyBallRemaining.toFixed(1)}s`);
     }
+    if (this.state.activePerks.length > 0) {
+      const counts = new Map<PerkId, number>();
+      for (const pId of this.state.activePerks) {
+        counts.set(pId, (counts.get(pId) ?? 0) + 1);
+      }
+      const badgeText = Array.from(counts.entries())
+        .map(([id, count]) => (count > 1 ? `${PERK_META[id].shortLabel} x${count}` : PERK_META[id].shortLabel))
+        .join(' · ');
+      activeTimers.push(badgeText);
+    }
     this.hudTimers.setText(activeTimers.join('   ·   '));
+
+    if (this.state.mode === 'time_attack') {
+      const secs = Math.ceil(this.state.timeRemaining);
+      this.hudModeClock.setText(`${secs}s`);
+      this.hudModeClock.setColor(secs <= 15 ? '#f43f5e' : '#facc15');
+    } else {
+      this.hudModeClock.setText('');
+    }
+
+    const showModeToggle = !this.state.paused && (this.state.phase === 'ready' || this.state.phase === 'game_over');
+    this.modeToggleBtn.setVisible(showModeToggle);
+    if (showModeToggle) {
+      const modeLabel = this.state.mode === 'time_attack' ? 'MODO: 90s  [T]' : 'MODO: CLÁSSICO  [T]';
+      this.modeToggleBtn.setText(modeLabel);
+      this.modeToggleBtn.setColor(this.state.mode === 'time_attack' ? '#facc15' : '#38bdf8');
+    }
+
+    const showPerks = !this.state.paused && this.state.phase === 'perk_select';
+    this.setPerkCardsVisible(showPerks);
 
     // Phase overlays
     if (this.state.paused) {
@@ -773,13 +1018,25 @@ export class BreakoutScene extends Phaser.Scene {
       this.overlayTitle.setText('FASE LIMPA!');
       this.overlaySub.setText('PREPARANDO PRÓXIMA FASE...');
       this.overlayHint.setText('');
+    } else if (this.state.phase === 'perk_select') {
+      this.overlayTitle.setY(WORLD_HEIGHT * 0.35);
+      this.overlayTitle.setText('ESCOLHA UMA MELHORIA');
+      this.overlaySub.setText('');
+      this.overlayHint.setY(WORLD_HEIGHT * 0.73);
+      this.overlayHint.setText('TECLAS 1 / 2 / 3 OU CLIQUE EM UM CARD');
     } else if (this.state.phase === 'game_over') {
-      this.overlayTitle.setText('FIM DE JOGO');
+      this.overlayTitle.setY(WORLD_HEIGHT * 0.54);
+      this.overlayTitle.setText(
+        this.state.mode === 'time_attack' && this.state.timeRemaining <= 0 ? 'TEMPO ESGOTADO' : 'FIM DE JOGO',
+      );
       this.overlaySub.setText(`PONTOS ${this.state.score} · RECORDE ${this.state.bestScore}`);
+      this.overlayHint.setY(WORLD_HEIGHT * 0.70);
       this.overlayHint.setText('PRESSIONE R OU TOQUE PARA REINICIAR');
     } else {
+      this.overlayTitle.setY(WORLD_HEIGHT * 0.54);
       this.overlayTitle.setText('');
       this.overlaySub.setText('');
+      this.overlayHint.setY(WORLD_HEIGHT * 0.70);
       this.overlayHint.setText('');
     }
   }

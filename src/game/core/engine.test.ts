@@ -8,6 +8,7 @@ import {
   MULTIBALL_CAP_BONUS,
   PADDLE_BASE_WIDTH,
   PADDLE_WIDE_WIDTH,
+  TIME_ATTACK_DURATION_SECONDS,
   WIDE_PADDLE_DURATION,
 } from './constants';
 import {
@@ -22,6 +23,7 @@ import {
   loadNextLevel,
   resolveBrickHit,
   restartGame,
+  selectPerk,
   stepGame,
   togglePause,
 } from './engine';
@@ -360,5 +362,97 @@ describe('level transitions, endless mode, and game over', () => {
     expect(restarted.lives).toBe(3);
     expect(restarted.levelIndex).toBe(0);
     expect(restarted.score).toBe(0);
+  });
+});
+
+describe('roguelite perks and time attack mode', () => {
+  it('selectPerk applies magnetic perk for a permanently wider paddle', () => {
+    const state = createInitialState(0, 0);
+    state.phase = 'perk_select';
+    state.perkChoices = ['magnetic', 'overcharge', 'electric'];
+
+    const selected = selectPerk(state, 'magnetic');
+    expect(selected).toBe(true);
+    expect(state.activePerks).toEqual(['magnetic']);
+    expect(state.paddle.baseWidth).toBe(Math.round(PADDLE_BASE_WIDTH * 1.18));
+    expect(state.paddle.width).toBe(Math.round(PADDLE_BASE_WIDTH * 1.18));
+    expect(state.phase).toBe('ready');
+    expect(state.levelIndex).toBe(1);
+  });
+
+  it('selectPerk applies overcharge score boost on destroyed bricks', () => {
+    const state = createInitialState(0, 0);
+    const brick = state.bricks[0];
+    const baseScoreValue = brick.scoreValue;
+    state.phase = 'perk_select';
+    state.perkChoices = ['overcharge', 'magnetic', 'piercing'];
+
+    expect(selectPerk(state, 'overcharge')).toBe(true);
+    expect(state.activePerks).toEqual(['overcharge']);
+
+    const nextBrick = state.bricks.find((b) => b.hp === 1 && b.kind === 'normal')!;
+    const ball = state.balls[0];
+    ball.vx = 0;
+    ball.vy = -360;
+    resolveBrickHit(state, nextBrick, ball, [], () => 0.99);
+    expect(state.score).toBe(Math.round(nextBrick.scoreValue * 1.25));
+    expect(baseScoreValue).toBeGreaterThan(0);
+  });
+
+  it('electric perk zaps an adjacent living brick for 1 damage on hit', () => {
+    const state = createInitialState(0, 0);
+    state.phase = 'perk_select';
+    state.perkChoices = ['electric', 'magnetic', 'overcharge'];
+    expect(selectPerk(state, 'electric')).toBe(true);
+
+    const origin = state.bricks.find((b) => b.row === 1 && b.col === 4)!;
+    const neighbor = state.bricks.find((b) => b.row === 1 && b.col === 5)!;
+    origin.kind = 'normal';
+    origin.hp = 1;
+    origin.maxHp = 1;
+    neighbor.kind = 'normal';
+    neighbor.hp = 2;
+    neighbor.maxHp = 2;
+    // Isolate origin so only `neighbor` is adjacent
+    for (const b of state.bricks) {
+      if (b.id !== origin.id && b.id !== neighbor.id) {
+        b.alive = false;
+      }
+    }
+
+    const ball = state.balls[0];
+    ball.vx = 0;
+    ball.vy = -360;
+    const events: GameEvent[] = [];
+    resolveBrickHit(state, origin, ball, events, () => 0.99);
+
+    expect(origin.alive).toBe(false);
+    expect(neighbor.hp).toBe(1);
+    expect(neighbor.alive).toBe(true);
+    expect(events.some((e) => e.type === 'perk_zap')).toBe(true);
+  });
+
+  it('time_attack mode counts down timeRemaining and transitions to game_over at 0', () => {
+    const state = createInitialState(0, 0, Math.random, 'time_attack');
+    expect(state.mode).toBe('time_attack');
+    expect(state.timeRemaining).toBe(TIME_ATTACK_DURATION_SECONDS);
+
+    launchBalls(state);
+    // Keep ball safely above bottom while draining timer
+    state.balls[0].x = state.width / 2;
+    state.balls[0].y = 200;
+    state.balls[0].vx = 0;
+    state.balls[0].vy = -300;
+    state.timeRemaining = 0.08;
+
+    const firstEvents = stepGame(state, { moveDir: 0, pointerX: null, launchPressed: false }, 0.05, () => 0.99);
+    expect(state.phase).toBe('playing');
+    expect(state.timeRemaining).toBeCloseTo(0.03);
+    expect(firstEvents.some((e) => e.type === 'game_over')).toBe(false);
+
+    const endEvents = stepGame(state, { moveDir: 0, pointerX: null, launchPressed: false }, 0.05, () => 0.99);
+    expect(state.timeRemaining).toBe(0);
+    expect(state.phase).toBe('game_over');
+    expect(endEvents.some((e) => e.type === 'game_over')).toBe(true);
   });
 });

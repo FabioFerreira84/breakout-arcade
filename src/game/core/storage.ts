@@ -1,5 +1,9 @@
-import { HIGH_SCORE_STORAGE_KEY } from './constants';
-import type { StorageLike, StorageReadResult, StorageWriteResult } from './types';
+import { HIGH_SCORE_STORAGE_KEY, HIGH_SCORE_TIME_ATTACK_STORAGE_KEY } from './constants';
+import type { GameMode, StorageLike, StorageReadResult, StorageWriteResult } from './types';
+
+export function getBestScoreStorageKey(mode: GameMode = 'classic'): string {
+  return mode === 'time_attack' ? HIGH_SCORE_TIME_ATTACK_STORAGE_KEY : HIGH_SCORE_STORAGE_KEY;
+}
 
 function resolveDefaultStorage(): StorageLike | null {
   if (typeof globalThis === 'undefined' || !('localStorage' in globalThis)) {
@@ -12,14 +16,17 @@ function resolveDefaultStorage(): StorageLike | null {
   return candidate;
 }
 
-export function loadBestScore(storage: StorageLike | null = resolveDefaultStorage()): StorageReadResult {
+export function loadBestScore(
+  storage: StorageLike | null = resolveDefaultStorage(),
+  mode: GameMode = 'classic',
+): StorageReadResult {
   if (!storage) {
     return { value: 0, status: 'unavailable', error: 'localStorage is not available in this environment' };
   }
 
   let raw: string | null;
   try {
-    raw = storage.getItem(HIGH_SCORE_STORAGE_KEY);
+    raw = storage.getItem(getBestScoreStorageKey(mode));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { value: 0, status: 'unavailable', error: `Failed to read high score: ${message}` };
@@ -50,7 +57,11 @@ export function loadBestScore(storage: StorageLike | null = resolveDefaultStorag
   return { value: parsed, status: 'ok', error: null };
 }
 
-export function saveBestScore(score: number, storage: StorageLike | null = resolveDefaultStorage()): StorageWriteResult {
+export function saveBestScore(
+  score: number,
+  storage: StorageLike | null = resolveDefaultStorage(),
+  mode: GameMode = 'classic',
+): StorageWriteResult {
   if (!Number.isFinite(score) || score < 0) {
     return { ok: false, error: `Refusing to save invalid score: ${score}` };
   }
@@ -60,7 +71,7 @@ export function saveBestScore(score: number, storage: StorageLike | null = resol
 
   const sanitized = Math.floor(score);
   try {
-    storage.setItem(HIGH_SCORE_STORAGE_KEY, String(sanitized));
+    storage.setItem(getBestScoreStorageKey(mode), String(sanitized));
     return { ok: true, error: null };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
