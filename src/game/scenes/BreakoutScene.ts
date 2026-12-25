@@ -21,6 +21,7 @@ import {
   togglePause,
 } from '../core/engine';
 import { loadBestScore, saveBestScore } from '../core/storage';
+import { installErrorTelemetry, trackEvent } from '../core/telemetry';
 import type { GameEvent, GameMode, GameState, InputState, PerkId } from '../core/types';
 
 interface Particle {
@@ -110,6 +111,7 @@ export class BreakoutScene extends Phaser.Scene {
   private pointerX: number | null = null;
   private lastRawPointerX: number | null = null;
   private launchQueued = false;
+  private firstActionSent = false;
 
   private keyLeft!: Phaser.Input.Keyboard.Key;
   private keyRight!: Phaser.Input.Keyboard.Key;
@@ -136,6 +138,8 @@ export class BreakoutScene extends Phaser.Scene {
   }
 
   public create(): void {
+    installErrorTelemetry();
+    trackEvent('session_start');
     const readResult = loadBestScore();
     this.state = createInitialState(readResult.value, 0);
 
@@ -414,6 +418,7 @@ export class BreakoutScene extends Phaser.Scene {
     this.soundEngine.unlock();
     const events: GameEvent[] = [];
     if (selectPerk(this.state, perkId, Math.random, events)) {
+      trackEvent('perk_selected', { perkId, level: this.state.levelIndex + 1 });
       this.soundEngine.playPowerUpCollect();
       this.setPerkCardsVisible(false);
       this.pointerX = null;
@@ -557,6 +562,10 @@ export class BreakoutScene extends Phaser.Scene {
       switch (ev.type) {
         case 'ball_launched':
           this.soundEngine.playLaunch();
+          if (!this.firstActionSent) {
+            this.firstActionSent = true;
+            trackEvent('first_action', { mode: this.state.mode });
+          }
           break;
         case 'wall_hit': {
           this.wallFlash[ev.wall] = 1;
@@ -628,10 +637,17 @@ export class BreakoutScene extends Phaser.Scene {
           this.soundEngine.playLevelClear();
           this.spawnFloatingText(WORLD_WIDTH / 2, WORLD_HEIGHT * 0.48, `FASE LIMPA! +${ev.bonus}`, 0xfacc15);
           this.persistBestScoreIfNeeded(this.state.score > this.state.initialBestScore, this.state.bestScore);
+          trackEvent('milestone', { level: ev.levelIndex + 1, mode: this.state.mode });
           break;
         case 'game_over':
           this.soundEngine.playGameOver();
           this.persistBestScoreIfNeeded(ev.newBest, ev.bestScore);
+          trackEvent('run_end', {
+            mode: this.state.mode,
+            score: ev.score,
+            level: this.state.levelIndex + 1,
+            perksCount: this.state.activePerks.length,
+          });
           break;
         case 'perk_zap':
           this.zapArcs.push({
